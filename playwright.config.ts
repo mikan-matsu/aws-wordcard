@@ -9,7 +9,7 @@ export default defineConfig({
   reporter: process.env.CI ? 'github' : 'list',
   use: { baseURL: 'http://127.0.0.1:4319' },
   webServer: {
-    command: 'npx next start -p 4319 -H 127.0.0.1',
+    command: 'WORDS_FETCH_SOFT_FAIL=1 npx next start -p 4319 -H 127.0.0.1',
     url: 'http://127.0.0.1:4319/privacy',
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
