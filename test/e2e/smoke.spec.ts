@@ -65,3 +65,10 @@ test('横にはみ出さない', async ({ page }) => {
     expect(overflow, path).toBe(false);
   }
 });
+
+// The word pages are built on the server from AppSync, which the browser mock cannot reach;
+// here we only check that an unknown word number is a clean 404, not a crash.
+test('存在しない用語ページは404になる', async ({ request }) => {
+  const res = await request.get('/words/no-such-word');
+  expect(res.status()).toBe(404);
+});
