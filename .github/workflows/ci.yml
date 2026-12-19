@@ -29,7 +29,10 @@ jobs:
       # support; check that the backend modules resolve and type-check the same way here.
       - run: npx tsc -p amplify/tsconfig.json
       - run: node test/amplify-backend-load.mjs
+      # The placeholder AppSync URL cannot be reached: build the word pages with no words.
       - run: npm run build
+        env:
+          WORDS_FETCH_SOFT_FAIL: "1"
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
 

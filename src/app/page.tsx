@@ -559,6 +559,19 @@ export default function Home() {
         });
 
         setAllWords(fetched);
+
+        // 【用語ページからの直接表示】/?word=<id> で開かれたら、その単語のカードを表示する。
+        // 初期表示は「すべて」・並び替えなしなので、表示対象(isVisible)の中の位置がそのままカードの位置になる。
+        // 使い終わった ?word= はURLから外す(再読み込みや共有で毎回その単語に戻らないように)
+        const params = new URLSearchParams(window.location.search);
+        const wordId = params.get("word");
+        if (wordId) {
+          const idx = fetched.filter((w: { isVisible: boolean }) => w.isVisible).findIndex((w: { id: string }) => w.id === wordId);
+          if (idx >= 0) setCurrentIndex(idx);
+          params.delete("word");
+          const rest = params.toString();
+          window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+        }
       } catch (e) {
         console.error("エラー詳細:", e);
       } finally {
