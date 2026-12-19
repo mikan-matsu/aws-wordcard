@@ -33,17 +33,17 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
 
+  # Dependabot PRs (major bumps included) merge once `build` passes. Keyed on the
+  # PR's author, so a fix pushed onto a Dependabot branch by the monthly catch-up
+  # job (~/.claude/scripts/monthly-major-review.sh on the owner's Mac) also merges.
   dependabot-automerge:
-    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - id: meta
-        uses: dependabot/fetch-metadata@v2
-      - if: steps.meta.outputs.update-type != 'version-update:semver-major'
-        env:
+      - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh pr merge "${{ github.event.pull_request.html_url }}" --squash --delete-branch
