@@ -1,13 +1,15 @@
 name: CI
 
 # Production deploys are done by Amplify Hosting on every push to main (amplify.yml).
-# This workflow verifies changes before they reach main, and merges Dependabot PRs
-# that pass (the merge itself triggers the Amplify build).
+# This workflow verifies changes before they reach main, merges Dependabot PRs
+# that pass (the merge itself triggers the Amplify build), then checks production
+# once Amplify serves the new commit, and reverts a Dependabot update that broke it.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,6 +37,15 @@ jobs:
           WORDS_FETCH_SOFT_FAIL: "1"
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
+      # On failure, keep Playwright's output: for the visual tests it holds the
+      # *-actual.png images (also how new reference images are made, see
+      # test/e2e/visual.spec.ts).
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 7
 
   # Dependabot PRs (major bumps included) merge once `build` passes. Keyed on the
   # PR's author, so a fix pushed onto a Dependabot branch by the monthly catch-up
@@ -46,7 +57,62 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     steps:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge "${{ github.event.pull_request.html_url }}" --squash --delete-branch
+        run: |
+          gh pr merge "${{ github.event.pull_request.html_url }}" --squash --delete-branch
+          # A merge made with GITHUB_TOKEN starts no workflow: start the
+          # production check on main explicitly.
+          gh workflow run ci.yml --repo "${{ github.repository }}" --ref main
+
+  # After a push to main: wait until Amplify serves this commit, then check
+  # production. If a Dependabot update broke it, revert it (Amplify then rebuilds
+  # the previous version). Other commits are only reported.
+  prod-check:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Wait until production serves this commit
+        id: wait
+        run: |
+          for i in $(seq 1 60); do
+            live=$(curl -sf "https://wordcard.link/version.txt?t=$(date +%s)" || true)
+            [ "$live" = "$GITHUB_SHA" ] && { echo "live after $i checks"; exit 0; }
+            echo "live=${live:-?} want=$GITHUB_SHA"; sleep 30
+          done
+          echo "::error::production did not switch to $GITHUB_SHA within 30 minutes (Amplify build failed or slow)"
+          exit 1
+      - run: npm install
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test -c playwright.prod.config.ts
+      # A Dependabot update = a commit by Dependabot, or the squash merge of a PR
+      # Dependabot opened (it may carry fix commits from the monthly job).
+      - id: author
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          name=$(git log -1 --format=%an)
+          pr_author=$(gh api "repos/${{ github.repository }}/commits/$(git rev-parse HEAD)/pulls" --jq '.[0].user.login // ""' || true)
+          [ "$pr_author" = "dependabot[bot]" ] && name="dependabot[bot]"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Revert the Dependabot update
+        if: failure() && steps.author.outputs.name == 'dependabot[bot]'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git revert --no-edit HEAD
+          git push origin HEAD:main

@@ -72,3 +72,57 @@ test('存在しない用語ページは404になる', async ({ request }) => {
   const res = await request.get('/words/no-such-word');
   expect(res.status()).toBe(404);
 });
+
+// Card flow: flip, next, back, with the keyboard and by tapping. Guards against a
+// framer-motion (or React) update that breaks the card without a JavaScript error.
+test('カードをめくって次へ進み、前に戻れる', async ({ page }) => {
+  const words = ['ALPHAWORD', 'BRAVOWORD', 'CHARLIEWORD'].map((w, i) => ({
+    ...WORD, id: `card-${i}`, word: w, meaning: `${w}の意味`,
+  }));
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/graphql', (route) => {
+    const query: string = route.request().postDataJSON()?.query ?? '';
+    const name = /(list\w+)/.exec(query)?.[1] ?? 'listWords';
+    return route.fulfill({ json: { data: { [name]: { items: name === 'listWords' ? words : [], nextToken: null } } } });
+  });
+  await page.addInitScript(() => localStorage.setItem('wordcard_onboarding_seen', '1'));
+  await page.goto('/');
+
+  const card = page.locator('[style*="preserve-3d"]');
+  // While a word changes, the old card is still animating out: judge only when one card is left.
+  const flipped = async () =>
+    (await card.count()) === 1 ? (await card.getAttribute('style'))?.includes('rotateY(180deg)') : undefined;
+  await expect(page.getByText('ALPHAWORD').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('1/3 表').first()).toBeAttached();
+  await expect.poll(flipped).toBe(false);
+
+  await page.keyboard.press('ArrowRight'); // front -> back
+  await expect.poll(flipped).toBe(true);
+  await expect(page.getByText('ALPHAWORDの意味').first()).toBeAttached();
+
+  await page.keyboard.press('ArrowRight'); // back -> next word, front
+  await expect(page.getByText('2/3 表').first()).toBeAttached();
+  await expect(page.getByText('BRAVOWORD').first()).toBeVisible();
+  await expect.poll(flipped).toBe(false);
+
+  await page.waitForTimeout(400); // the next move is ignored for 300 ms after a word change
+  await page.keyboard.press('ArrowLeft'); // front -> back of the previous word
+  await expect(page.getByText('1/3 裏').first()).toBeAttached();
+  await expect.poll(flipped).toBe(true);
+
+  // Tapping the right half of the card also moves forward.
+  await page.waitForTimeout(400);
+  const box = (await card.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.5);
+  await expect(page.getByText('2/3 表').first()).toBeAttached();
+  expect(errors).toEqual([]);
+});
+
+// CI's prod-check polls /version.txt to know when production runs a commit.
+test('version.txt がコミットIDを返し、キャッシュされない', async ({ request }) => {
+  const res = await request.get('/version.txt');
+  expect(res.status()).toBe(200);
+  expect((await res.text()).trim()).toMatch(/^(local|[0-9a-f]{40})$/);
+  expect(res.headers()['cache-control']).toContain('no-store');
+});
