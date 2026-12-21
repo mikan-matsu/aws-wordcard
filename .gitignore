@@ -68,3 +68,6 @@ amplify_outputs*
 # Playwright
 test-results/
 playwright-report/
+
+# Visual test references made on a Mac (CI uses the -linux ones)
+test/e2e/**/*-darwin.png
