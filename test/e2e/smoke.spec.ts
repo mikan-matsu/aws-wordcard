@@ -111,11 +111,16 @@ test('カードをめくって次へ進み、前に戻れる', async ({ page }) 
   await expect(page.getByText('1/3 裏').first()).toBeAttached();
   await expect.poll(flipped).toBe(true);
 
-  // Tapping the right half of the card also moves forward.
+  // Tapping the right half of the card also moves forward (tested on the front face:
+  // CI's software-rendered Chromium hit-tests the hidden, mirrored front face while
+  // the back is shown, which a real GPU browser does not).
+  await page.keyboard.press('ArrowRight'); // back of word 1 -> front of word 2
+  await expect.poll(flipped).toBe(false);
   await page.waitForTimeout(400);
   const box = (await card.boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.5);
-  await expect(page.getByText('2/3 表').first()).toBeAttached();
+  await expect.poll(flipped).toBe(true);
+  await expect(page.getByText('BRAVOWORDの意味').first()).toBeAttached();
   expect(errors).toEqual([]);
 });
 
