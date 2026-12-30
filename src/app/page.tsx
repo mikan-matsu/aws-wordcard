@@ -40,7 +40,7 @@ const CATEGORY_DISPLAY_LABELS: Record<string, string> = {
 const ADSENSE_CLIENT_ID = process.env.NEXT_PUBLIC_ADSENSE_CLIENT_ID;
 const ADSENSE_SLOT_ID = process.env.NEXT_PUBLIC_ADSENSE_SLOT_ID;
 
-// 【使い方説明】localStorageにこのキーがなければ初回訪問とみなして自動表示する
+// 【初回の案内】localStorageにこのキーがなければ初回訪問とみなし、カードの上に短い案内を出す
 const ONBOARDING_SEEN_KEY = "wordcard_onboarding_seen";
 
 // 【使い方説明の内容】実際の画面キャプチャで「このボタンを押すとどうなるか」を見せるステップ形式
@@ -119,12 +119,14 @@ export default function Home() {
   const [showOnboarding, setShowOnboarding] = useState(false); // 使い方説明オーバーレイの表示状態
   const [onboardingStep, setOnboardingStep] = useState(0); // 使い方説明の現在ページ（0始まり）
 
-  // 【初回訪問チェック】localStorageに表示済みフラグがなければ自動表示する
+  // 【初回訪問チェック】説明画面(全5ページ)で最初の1枚をふさがず、カードの上の一言だけで始められるようにする。
+  // 説明画面はフッターの「使い方」からいつでも開ける
+  const [showCardHint, setShowCardHint] = useState(false);
   useEffect(() => {
     try {
       if (!window.localStorage.getItem(ONBOARDING_SEEN_KEY)) {
         // eslint-disable-next-line react-hooks/set-state-in-effect -- 初回マウント時にlocalStorageを読むための同期setStateで、他の初期化処理と同じパターン
-        setShowOnboarding(true);
+        setShowCardHint(true);
       }
     } catch {
       // localStorageが使えない環境では何もしない
@@ -136,8 +138,11 @@ export default function Home() {
     if (showOnboarding) setOnboardingStep(0);
   }, [showOnboarding]);
 
-  const handleCloseOnboarding = useCallback(() => {
-    setShowOnboarding(false);
+  const handleCloseOnboarding = useCallback(() => setShowOnboarding(false), []);
+
+  // 次のカードへ進んだら操作は分かったとみなし、案内を終える
+  const finishCardHint = useCallback(() => {
+    setShowCardHint(false);
     try {
       window.localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
     } catch {
@@ -146,6 +151,10 @@ export default function Home() {
   }, []);
   const [selectedCategory, setSelectedCategory] = useState<string>("すべて"); // 選択中のカテゴリ
   const [[page, direction], setPage] = useState([0, 0]); // ページ遷移の方向を記録（アニメーション用）
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- ページ移動(タップ・キー・スワイプ共通)を1か所で受けるため
+    if (page > 0) finishCardHint();
+  }, [page, finishCardHint]);
   const isTransitioning = useRef(false); // アニメーション実行中フラグ（重複アクション防止）
 
   // 【開発用モックログイン】本番ビルド(mainのみ)では常に無効。?mockLogin=1 でバックエンド呼び出しなしにログイン済みUIを再現する
@@ -1165,6 +1174,11 @@ export default function Home() {
                       {progressMap[word.id]?.learned ? "覚えた" : "まだ"}
                     </button>
                   </div>
+                  {/* 【初回の案内】表 */}
+                  {showCardHint && (
+                    <p className="absolute bottom-24 w-full text-center text-sm font-bold text-blue-600 select-none pointer-events-none">右側をタップして意味を見る</p>
+                  )}
+
                   {/* 進捗表示 */}
                   <div className="absolute bottom-10 w-full pointer-events-none">
                     {/* PC版：テキストのみ */}
@@ -1231,6 +1245,11 @@ export default function Home() {
                       {progressMap[word.id]?.learned ? "覚えた" : "まだ"}
                     </button>
                   </div>
+
+                  {/* 【初回の案内】裏 */}
+                  {showCardHint && (
+                    <p className="absolute top-[66px] right-8 text-xs font-bold text-blue-600 select-none pointer-events-none">覚えたら、ここをタップ</p>
+                  )}
 
                   {/* コンテンツエリア */}
                   <div className="relative flex flex-col h-full px-8 md:px-20 pt-24 pb-16">
@@ -1370,7 +1389,7 @@ export default function Home() {
       </main>
 
       {/* 【単語追加モーダル】ログインユーザーがマイ単語を追加する */}
-      {/* 【使い方説明】初回訪問時に自動表示、以降は左上の「?」ボタンから再表示できる。実際の画面キャプチャ付きの複数ページ構成 */}
+      {/* 【使い方説明】フッターの「使い方」から開く。実際の画面キャプチャ付きの複数ページ構成 */}
       {showOnboarding && (() => {
         const step = ONBOARDING_STEPS[onboardingStep];
         const isFirst = onboardingStep === 0;

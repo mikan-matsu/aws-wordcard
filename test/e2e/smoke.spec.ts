@@ -131,3 +131,22 @@ test('version.txt がコミットIDを返し、キャッシュされない', asy
   expect((await res.text()).trim()).toMatch(/^(local|[0-9a-f]{40})$/);
   expect(res.headers()['cache-control']).toContain('no-store');
 });
+
+// A first visitor starts on the first card at once: no dialog in the way, one short line on the card.
+test('初めての人には説明画面を出さず、カードの上の案内だけで始められる', async ({ page }) => {
+  await prepare(page);
+  await page.goto('/');
+  const hint = page.getByText('右側をタップして意味を見る');
+  await expect(hint).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: '使い方' })).toHaveCount(0);
+  await page.getByRole('button', { name: '使い方' }).click();
+  await expect(page.getByRole('heading', { name: '使い方' })).toBeVisible();
+  await page.getByRole('button', { name: '閉じる' }).click();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('ArrowRight');
+  await expect(hint).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(WORD.word).first()).toBeVisible({ timeout: 15_000 });
+  await expect(hint).toHaveCount(0);
+});
