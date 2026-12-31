@@ -187,7 +187,7 @@ test('続きの単語から始まる', async ({ page }) => {
 
 test('「まだ」だけを見ているとき、覚えたを押すと次の単語の表が出る', async ({ page }) => {
   await openThreeWords(page);
-  await page.locator('button:has(line[x1="3"])').first().click();
+  await page.getByRole('button', { name: 'メニューを開く' }).click();
   await page.locator('aside').getByRole('button', { name: 'まだ', exact: true }).click();
   await page.locator('aside [data-word-id="3"] button').first().click(); // the last card of the list
   await page.keyboard.press('ArrowRight');
@@ -199,7 +199,7 @@ test('「まだ」だけを見ているとき、覚えたを押すと次の単�
 
 test('一覧で単語を選ぶと、スマホではメニューが閉じる。ランダム表示は引き直しと解除を分ける', async ({ page }) => {
   await openThreeWords(page);
-  await page.locator('button:has(line[x1="3"])').first().click();
+  await page.getByRole('button', { name: 'メニューを開く' }).click();
   const menu = page.locator('aside');
   await menu.getByRole('button', { name: 'ランダム表示にする' }).click();
   await menu.getByRole('button', { name: 'もう一度まぜる' }).click();
@@ -236,4 +236,20 @@ test('サイト自身の単語一覧だけでカードが出る', async ({ page 
   expect(await res!.text()).toContain('/words.json'); // asked for by the HTML itself
   await expect(page.getByText('1/3 表').first()).toBeAttached({ timeout: 15_000 });
   expect(asked).toBe(1);
+});
+
+test('Tabで選んだボタンはスペースキーで押せて、カードは動かない', async ({ page }) => {
+  await openThreeWords(page);
+  await page.keyboard.press('Tab'); // the menu button is first
+  await expect(page.getByRole('button', { name: 'メニューを開く' })).toBeFocused();
+  await page.keyboard.press(' ');
+  await expect(page.getByRole('button', { name: 'メニューを閉じる' })).toBeVisible();
+  await expect(page.locator('[style*="rotateY(180deg)"][style*="preserve-3d"]')).toHaveCount(0);
+});
+
+test('端末に記録を保存できないとき、画面で知らせる', async ({ page }) => {
+  await page.addInitScript(() => { Storage.prototype.setItem = () => { throw new Error('full'); }; });
+  await openThreeWords(page);
+  await page.locator('main').getByRole('button', { name: 'まだ', exact: true }).first().click();
+  await expect(page.getByText('この端末に記録を保存できません')).toBeVisible();
 });

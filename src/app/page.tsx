@@ -183,6 +183,14 @@ export default function Home() {
   );
   const isMockAuth = isMockAuthAllowedHost && mockLoginToggle;
 
+  // 【お知らせ】保存の失敗など、操作の結果が思いどおりでなかったことを画面の下に短く出す
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   // 【ログイン状態管理】
   const [authUser, setAuthUser] = useState<{ username: string; email?: string } | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
@@ -259,35 +267,33 @@ export default function Home() {
       return;
     }
     setIsDeletingAccount(true);
+    let isDataDeleted = false;
     try {
       const client = generateClient<Schema>({ authMode: "userPool" });
-
-      let myWordItems: any[] = [];
-      let cursor: string | null | undefined = undefined;
-      do {
-        const result: any = await client.models.MyWord.list({ limit: 1000, nextToken: cursor });
-        myWordItems = myWordItems.concat(result.data || []);
-        cursor = result.nextToken;
-      } while (cursor);
-      for (const item of myWordItems) {
-        await client.models.MyWord.delete({ id: item.id });
+      // APIの失敗は例外ではなくerrorsで返る。見落とすと、データが残ったままアカウントだけ消えて本人にも消せなくなる
+      const models = client.models as any;
+      for (const model of [models.MyWord, models.WordProgress]) {
+        const ids: string[] = [];
+        let cursor: string | null | undefined = undefined;
+        do {
+          const result: any = await model.list({ limit: 1000, nextToken: cursor });
+          if (result.errors) throw result.errors;
+          for (const item of result.data || []) ids.push(item.id);
+          cursor = result.nextToken;
+        } while (cursor);
+        for (const id of ids) {
+          const { errors } = await model.delete({ id });
+          if (errors) throw errors;
+        }
       }
-
-      let progressItems: any[] = [];
-      cursor = undefined;
-      do {
-        const result: any = await client.models.WordProgress.list({ limit: 1000, nextToken: cursor });
-        progressItems = progressItems.concat(result.data || []);
-        cursor = result.nextToken;
-      } while (cursor);
-      for (const item of progressItems) {
-        await client.models.WordProgress.delete({ id: item.id });
-      }
+      isDataDeleted = true;
 
       await deleteUser();
     } catch (e) {
       console.error("利用データ削除エラー:", e);
-      alert("学習データは削除されましたが、アカウントの削除に失敗しました。お手数ですがサポートにご連絡ください。");
+      alert(isDataDeleted
+        ? "学習データは削除しましたが、アカウントを削除できませんでした。もう一度「削除する」を押してください。続くときは contact.driftcraft@gmail.com へご連絡ください。"
+        : "削除が途中で止まりました。データが残っている可能性があり、アカウントも残っています。通信できる場所で、もう一度「削除する」を押してください。");
       setIsDeletingAccount(false);
     }
   }, [authUser, isMockAuth, handleLogout]);
@@ -318,6 +324,7 @@ export default function Home() {
       window.localStorage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(map));
     } catch (e) {
       console.error("ローカル進捗保存エラー:", e);
+      setNotice("この端末に記録を保存できません。ページを閉じると、覚えた印が消えます。");
     }
   }, []);
 
@@ -343,7 +350,7 @@ export default function Home() {
         let cursor: string | null | undefined = undefined;
         do {
           const result: any = await client.models.WordProgress.list({ limit: 1000, nextToken: cursor });
-          if (result.errors) console.error("GraphQL errors:", result.errors);
+          if (result.errors) throw result.errors;
           items = items.concat(result.data || []);
           cursor = result.nextToken;
         } while (cursor);
@@ -378,6 +385,7 @@ export default function Home() {
         setProgressMap(map);
       } catch (e) {
         console.error("進捗取得エラー:", e);
+        setNotice("覚えた記録を読み込めませんでした。通信できる場所で開き直してください。");
       }
     };
     fetchAndMergeProgress();
@@ -409,15 +417,18 @@ export default function Home() {
     const client = generateClient<Schema>({ authMode: "userPool" });
     try {
       if (existing) {
-        await client.models.WordProgress.update({ id: existing.id, wordId, ...nextEntry });
+        const { errors } = await client.models.WordProgress.update({ id: existing.id, wordId, ...nextEntry });
+        if (errors) throw errors;
         setProgressMap((prev) => ({ ...prev, [wordId]: { id: existing.id, ...nextEntry } }));
       } else {
         const newId = `${wordId}_${authUser.username}`;
-        await client.models.WordProgress.create({ id: newId, wordId, ...nextEntry });
+        const { errors } = await client.models.WordProgress.create({ id: newId, wordId, ...nextEntry });
+        if (errors) throw errors;
         setProgressMap((prev) => ({ ...prev, [wordId]: { id: newId, ...nextEntry } }));
       }
     } catch (e) {
       console.error("進捗更新エラー:", e);
+      setNotice("保存できませんでした。通信できる場所で、もう一度押してください。");
     }
   }, [authUser, isMockAuth, progressMap, loadLocalProgress, saveLocalProgress]);
 
@@ -447,13 +458,14 @@ export default function Home() {
       let cursor: string | null | undefined = undefined;
       do {
         const result: any = await client.models.MyWord.list({ limit: 1000, nextToken: cursor });
-        if (result.errors) console.error("GraphQL errors:", result.errors);
+        if (result.errors) throw result.errors;
         items = items.concat(result.data || []);
         cursor = result.nextToken;
       } while (cursor);
       setMyWords(items);
     } catch (e) {
       console.error("マイ単語取得エラー:", e);
+      setNotice("マイ単語を読み込めませんでした。通信できる場所で開き直してください。");
     }
   }, [authUser, isMockAuth]);
 
@@ -499,15 +511,15 @@ export default function Home() {
 
     try {
       const client = generateClient<Schema>({ authMode: "userPool" });
-      if (editingMyWordId) {
-        await client.models.MyWord.update({ id: editingMyWordId, ...trimmed });
-      } else {
-        await client.models.MyWord.create({ id: crypto.randomUUID(), ...trimmed });
-      }
+      const { errors } = editingMyWordId
+        ? await client.models.MyWord.update({ id: editingMyWordId, ...trimmed })
+        : await client.models.MyWord.create({ id: crypto.randomUUID(), ...trimmed });
+      if (errors) throw errors;
       closeAddModal();
       await fetchMyWords();
     } catch (e) {
       console.error("マイ単語保存エラー:", e);
+      setNotice("単語を保存できませんでした。入力はそのまま残しています。もう一度お試しください。");
     } finally {
       setIsSavingWord(false);
     }
@@ -707,11 +719,13 @@ export default function Home() {
     }
     try {
       const client = generateClient<Schema>({ authMode: "userPool" });
-      await client.models.MyWord.delete({ id });
+      const { errors } = await client.models.MyWord.delete({ id });
+      if (errors) throw errors;
       setMyWords((prev) => prev.filter((w) => w.id !== id));
       adjustIndex();
     } catch (e) {
       console.error("マイ単語削除エラー:", e);
+      setNotice("単語を削除できませんでした。もう一度お試しください。");
     }
   }, [isMockAuth, visibleWords, currentIndex]);
 
@@ -822,12 +836,21 @@ export default function Home() {
     }
   }, [isAdEnabled]);
 
-  // 【キーボード操作】矢印キーとスペースキーでカード操作
+  // 【キーボード操作】矢印キーとスペースキーでカード操作。
+  // Tabキーで選んだボタンの上では、スペースキーはそのボタンを押す(マウスで押した直後のスペースはカード送りのまま)
+  const isTabbing = useRef(false);
+  useEffect(() => {
+    const onPointerDown = () => { isTabbing.current = false; };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, []);
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // フォーム入力中（単語追加モーダルの入力欄など）は、スペース入力やカーソル移動を
       // 妨げないよう、カード送りのショートカットを無効化する
       const target = e.target as HTMLElement | null;
+      if (e.key === "Tab") isTabbing.current = true;
+      if (e.key === " " && isTabbing.current && target?.closest("button, a")) return;
       const isTypingTarget = !!target && (
         target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable
       );
@@ -910,7 +933,7 @@ export default function Home() {
 
       {/* 【メニューボタン】ハンバーガーメニュー。z-indexを[700]に設定して最前面に配置 */}
       <div className="fixed top-8 left-3 z-[700] flex items-center gap-3">
-        <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-3 bg-white shadow-xl rounded-2xl text-slate-600 active:scale-95 transition-transform">
+        <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} aria-label={isSidebarOpen ? "メニューを閉じる" : "メニューを開く"} aria-expanded={isSidebarOpen} className="p-3 bg-white shadow-xl rounded-2xl text-slate-600 active:scale-95 transition-transform">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
             <line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line>
           </svg>
@@ -968,7 +991,7 @@ export default function Home() {
             </div>
           ) : (
             <>
-              <button onClick={handleGoogleLogin} className="flex items-center gap-2 bg-[#4285F4] hover:bg-[#3367d6] shadow-xl rounded-full pl-1.5 pr-1.5 sm:pr-4 py-1.5 text-white text-sm font-bold active:scale-95 transition-all">
+              <button onClick={handleGoogleLogin} aria-label="Googleでログイン" className="flex items-center gap-2 bg-[#4285F4] hover:bg-[#3367d6] shadow-xl rounded-full pl-1.5 pr-1.5 sm:pr-4 py-1.5 text-white text-sm font-bold active:scale-95 transition-all">
                 <span className="bg-white rounded-full p-1.5 flex items-center justify-center flex-shrink-0">
                   <svg width="16" height="16" viewBox="0 0 24 24">
                     <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
@@ -981,6 +1004,9 @@ export default function Home() {
               </button>
               <span className="text-[10px] font-medium text-slate-400 whitespace-nowrap select-none hidden sm:block pr-1">
                 ログインで他の端末にも同期
+              </span>
+              <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap select-none sm:hidden" aria-hidden="true">
+                ログイン
               </span>
             </>
           )
@@ -1141,7 +1167,7 @@ export default function Home() {
         
         {/* 【アプリタイトル】カードと完全に中心を揃える（ビューポート中央固定）。左右のヘッダー要素は幅が変動しても重ならないよう幅を制限する */}
         <div className="absolute top-8 left-1/2 z-[200] flex flex-col items-center transition-all duration-300 pointer-events-none max-w-[190px] sm:max-w-[260px] md:max-w-none -translate-x-1/2">
-          <h1 className={`font-extrabold tracking-wide select-none block text-blue-400 transition-all duration-300 truncate max-w-full text-xl sm:text-3xl h-12 leading-[3rem] ${isSidebarOpen ? 'md:text-4xl' : 'md:text-5xl'}`} style={{ fontFamily: "'Noto Serif JP', 'Zen Old Mincho', 'Georgia', serif", fontWeight: 600, letterSpacing: '0.02em' }}>
+          <h1 className={`font-extrabold tracking-wide select-none block text-blue-400 transition-all duration-300 truncate max-w-full text-xl max-[359px]:text-base sm:text-3xl h-12 leading-[3rem] ${isSidebarOpen ? 'md:text-4xl' : 'md:text-5xl'}`} style={{ fontFamily: "'Noto Serif JP', 'Zen Old Mincho', 'Georgia', serif", fontWeight: 600, letterSpacing: '0.02em' }}>
             AWS WordCard
           </h1>
           {/* 【絞り込み中カテゴリ表示】「すべて」以外を選択中のみ表示 */}
@@ -1696,6 +1722,15 @@ export default function Home() {
           </div>
         </div>
       )}
+
+      {/* 【お知らせ】追加の画面などより手前に出す */}
+      <div role="status" className="fixed top-4 inset-x-4 z-[950] flex justify-center pointer-events-none">
+        {notice && (
+          <div className="max-w-sm rounded-2xl bg-slate-800 text-white text-sm font-bold leading-relaxed px-4 py-3 shadow-2xl">
+            {notice}
+          </div>
+        )}
+      </div>
 
       {/* グローバルスタイル */}
       <style jsx global>{`
