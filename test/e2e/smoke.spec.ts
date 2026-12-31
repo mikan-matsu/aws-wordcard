@@ -225,3 +225,15 @@ test('単語を読み込めないとき、読み直すボタンを出す', async
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'もう一度読み込む' })).toBeVisible({ timeout: 15_000 });
 });
+
+// The words come from the site itself; AppSync is only the fallback (the tests above use it,
+// because a CI build has no words).
+test('サイト自身の単語一覧だけでカードが出る', async ({ page }) => {
+  await page.route('**/graphql', (route) => route.abort());
+  let asked = 0;
+  await page.route('**/words.json', (route) => { asked++; return route.fulfill({ json: THREE_WORDS }); });
+  const res = await page.goto('/');
+  expect(await res!.text()).toContain('/words.json'); // preloaded from the HTML
+  await expect(page.getByText('1/3 表').first()).toBeAttached({ timeout: 15_000 });
+  expect(asked).toBeLessThanOrEqual(1);
+});

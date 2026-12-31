@@ -27,3 +27,9 @@ test('本番の sitemap.xml に用語ページが載っている', async ({ requ
   expect(res.status()).toBe(200);
   expect(((await res.text()).match(/\/words\/\d+/g) ?? []).length).toBeGreaterThan(100);
 });
+
+test('words.json に単語が入っている', async ({ request }) => {
+  const res = await request.get('/words.json');
+  expect(res.status()).toBe(200);
+  expect((await res.json()).length).toBeGreaterThan(100);
+});

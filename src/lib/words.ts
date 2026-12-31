@@ -25,7 +25,7 @@ export const CATEGORY_ORDER = [
 
 export const REVALIDATE_SECONDS = 3600;
 
-async function fetchAllWords(): Promise<WordItem[]> {
+export async function fetchAllWords(): Promise<WordItem[]> {
   const endpoint = outputs.data.url;
   const apiKey = outputs.data.api_key;
 

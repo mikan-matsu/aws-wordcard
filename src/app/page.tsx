@@ -2,6 +2,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
+import { preload } from "react-dom";
 import { generateClient } from "aws-amplify/data";
 import { deleteUser, fetchUserAttributes, getCurrentUser, signInWithRedirect, signOut } from "aws-amplify/auth";
 import { Hub } from "aws-amplify/utils";
@@ -22,6 +23,18 @@ const cardVariants: Variants = {
     opacity: 0,
   }),
 };
+
+// 【サイト自身の単語一覧】words.json/route.ts がビルド時と1時間ごとに作る
+const WORDS_URL = "/words.json";
+async function fetchSiteWords(): Promise<unknown[]> {
+  try {
+    const res = await fetch(WORDS_URL);
+    const words: unknown = res.ok ? await res.json() : [];
+    return Array.isArray(words) ? words : [];
+  } catch {
+    return [];
+  }
+}
 
 // 【カテゴリ一覧】"すべて"は絞り込み解除を表す特別値。マイ単語はログイン時のみ表示に追加する
 const CATEGORIES = ["すべて", "基本用語", "ネットワーク用語", "コンピューティング", "ストレージ/データベース", "セキュリティ関連"];
@@ -92,6 +105,8 @@ const ONBOARDING_STEPS: {
 ];
 
 export default function Home() {
+  // HTMLが届いた時点で単語一覧の取得を始める(スクリプトの読み込みを待たない)
+  preload(WORDS_URL, { as: "fetch", crossOrigin: "anonymous" });
   // 【状態管理】
   const [allWords, setAllWords] = useState<any[]>([]); // すべての単語データ
   const [isLoaded, setIsLoaded] = useState(false); // データ取得完了フラグ
@@ -541,12 +556,13 @@ export default function Home() {
   useEffect(() => {
     const fetchWords = async () => {
       try {
-        const client = generateClient<Schema>();
+        // 【まずサイト自身の単語一覧】CDNから届くので速い。空・失敗のときだけ、下でAPIから取得する
+        let items: any[] = await fetchSiteWords();
 
         // 【全件取得】nextTokenがある限りページングして全単語を取得する
-        let items: any[] = [];
+        const client = generateClient<Schema>();
         let cursor: string | null | undefined = undefined;
-        do {
+        if (items.length === 0) do {
           const result: any = await client.models.Word.list({
             filter: {
               or: [
