@@ -233,7 +233,7 @@ test('サイト自身の単語一覧だけでカードが出る', async ({ page 
   let asked = 0;
   await page.route('**/words.json', (route) => { asked++; return route.fulfill({ json: THREE_WORDS }); });
   const res = await page.goto('/');
-  expect(await res!.text()).toContain('/words.json'); // preloaded from the HTML
+  expect(await res!.text()).toContain('/words.json'); // asked for by the HTML itself
   await expect(page.getByText('1/3 表').first()).toBeAttached({ timeout: 15_000 });
-  expect(asked).toBeLessThanOrEqual(1);
+  expect(asked).toBe(1);
 });

@@ -2,7 +2,6 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { preload } from "react-dom";
 import { generateClient } from "aws-amplify/data";
 import { deleteUser, fetchUserAttributes, getCurrentUser, signInWithRedirect, signOut } from "aws-amplify/auth";
 import { Hub } from "aws-amplify/utils";
@@ -26,10 +25,14 @@ const cardVariants: Variants = {
 
 // 【サイト自身の単語一覧】words.json/route.ts がビルド時と1時間ごとに作る
 const WORDS_URL = "/words.json";
+// HTMLが届いた時点で取得を始める小さなスクリプト(本体のスクリプトの読み込みを待たない)。
+// <link rel="preload"> だと、fetchで使ったあともChromeが通信中のままと扱うことがあるため使わない
+const EARLY_WORDS_SCRIPT = `window.__words=fetch("${WORDS_URL}").then(function(r){return r.ok?r.json():[]}).catch(function(){return []})`;
 async function fetchSiteWords(): Promise<unknown[]> {
   try {
-    const res = await fetch(WORDS_URL);
-    const words: unknown = res.ok ? await res.json() : [];
+    // ほかのページから画面内の移動で来たときは、上のスクリプトが動かないのでここで取得する
+    const early = (window as unknown as { __words?: Promise<unknown> }).__words;
+    const words: unknown = await (early ?? fetch(WORDS_URL).then((r) => (r.ok ? r.json() : [])));
     return Array.isArray(words) ? words : [];
   } catch {
     return [];
@@ -105,8 +108,6 @@ const ONBOARDING_STEPS: {
 ];
 
 export default function Home() {
-  // HTMLが届いた時点で単語一覧の取得を始める(スクリプトの読み込みを待たない)
-  preload(WORDS_URL, { as: "fetch", crossOrigin: "anonymous" });
   // 【状態管理】
   const [allWords, setAllWords] = useState<any[]>([]); // すべての単語データ
   const [isLoaded, setIsLoaded] = useState(false); // データ取得完了フラグ
@@ -870,6 +871,7 @@ export default function Home() {
   // 【初期化チェック】データ取得中はローディング表示
   if (!isLoaded) return (
     <div className="fixed inset-0 bg-slate-50 flex items-center justify-center font-sans text-slate-900">
+      <script dangerouslySetInnerHTML={{ __html: EARLY_WORDS_SCRIPT }} />
       <div className="text-center">
         <div className="text-4xl font-bold text-blue-400 mb-4">AWS WordCard</div>
         <div className="text-slate-400">Loading...</div>
