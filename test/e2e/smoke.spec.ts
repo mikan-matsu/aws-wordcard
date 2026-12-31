@@ -150,3 +150,78 @@ test('初めての人には説明画面を出さず、カードの上の案内�
   await expect(page.getByText(WORD.word).first()).toBeVisible({ timeout: 15_000 });
   await expect(hint).toHaveCount(0);
 });
+
+const THREE_WORDS = ['ALPHAWORD', 'BRAVOWORD', 'CHARLIEWORD'].map((w, i) => ({
+  ...WORD, id: `${i + 1}`, word: w, meaning: `${w}の意味`,
+}));
+
+async function openThreeWords(page: Page) {
+  await page.route('**/graphql', (route) => {
+    const query: string = route.request().postDataJSON()?.query ?? '';
+    const name = /(list\w+)/.exec(query)?.[1] ?? 'listWords';
+    return route.fulfill({ json: { data: { [name]: { items: name === 'listWords' ? THREE_WORDS : [], nextToken: null } } } });
+  });
+  await page.goto('/');
+  await expect(page.getByText('1/3 表').first()).toBeAttached({ timeout: 15_000 });
+}
+
+test('裏面の説明の枠をタップしても次へ進む', async ({ page }) => {
+  await openThreeWords(page);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByText('1/3 裏').first()).toBeAttached();
+  await page.waitForTimeout(400);
+  const box = (await page.locator('.scrollable-bg').boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.6);
+  await expect(page.getByText('2/3 表').first()).toBeAttached();
+});
+
+test('続きの単語から始まる', async ({ page }) => {
+  await openThreeWords(page);
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByText('2/3 表').first()).toBeAttached();
+  await page.reload();
+  await expect(page.getByText('2/3 表').first()).toBeAttached({ timeout: 15_000 });
+});
+
+test('「まだ」だけを見ているとき、覚えたを押すと次の単語の表が出る', async ({ page }) => {
+  await openThreeWords(page);
+  await page.locator('button:has(line[x1="3"])').first().click();
+  await page.locator('aside').getByRole('button', { name: 'まだ', exact: true }).click();
+  await page.locator('aside [data-word-id="3"] button').first().click(); // the last card of the list
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByText('3/3 裏').first()).toBeAttached();
+  await page.locator('main').getByRole('button', { name: 'まだ', exact: true }).last().dispatchEvent('click');
+  await expect(page.getByText('1/2 表').first()).toBeAttached();
+  await expect(page.locator('[style*="rotateY(180deg)"][style*="preserve-3d"]')).toHaveCount(0);
+});
+
+test('一覧で単語を選ぶと、スマホではメニューが閉じる。ランダム表示は引き直しと解除を分ける', async ({ page }) => {
+  await openThreeWords(page);
+  await page.locator('button:has(line[x1="3"])').first().click();
+  const menu = page.locator('aside');
+  await menu.getByRole('button', { name: 'ランダム表示にする' }).click();
+  await menu.getByRole('button', { name: 'もう一度まぜる' }).click();
+  await menu.getByRole('button', { name: '元の順に戻す' }).click();
+  await expect(menu.getByRole('button', { name: 'ランダム表示にする' })).toBeVisible();
+  await menu.locator('[data-word-id="2"] button').first().click();
+  await expect(page.getByText('2/3 表').first()).toBeAttached();
+  const phone = page.viewportSize()!.width < 768;
+  await expect.poll(async () => (await menu.boundingBox())!.width).toBeLessThan(phone ? 5 : 300);
+});
+
+test('使い方を開いている間、矢印キーで後ろのカードが動かない', async ({ page }) => {
+  await openThreeWords(page);
+  await page.getByRole('button', { name: '使い方' }).click();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  await expect(page.getByText('1/3 表').first()).toBeAttached();
+  await expect(page.locator('[style*="rotateY(180deg)"][style*="preserve-3d"]')).toHaveCount(0);
+});
+
+test('単語を読み込めないとき、読み直すボタンを出す', async ({ page }) => {
+  await page.route('**/graphql', (route) => route.abort());
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'もう一度読み込む' })).toBeVisible({ timeout: 15_000 });
+});

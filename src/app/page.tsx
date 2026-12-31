@@ -42,6 +42,8 @@ const ADSENSE_SLOT_ID = process.env.NEXT_PUBLIC_ADSENSE_SLOT_ID;
 
 // 【初回の案内】localStorageにこのキーがなければ初回訪問とみなし、カードの上に短い案内を出す
 const ONBOARDING_SEEN_KEY = "wordcard_onboarding_seen";
+// 【続きから】最後に見ていた単語のID
+const LAST_WORD_KEY = "wordcard_last_word";
 
 // 【使い方説明の内容】実際の画面キャプチャで「このボタンを押すとどうなるか」を見せるステップ形式
 const ONBOARDING_STEPS: {
@@ -338,18 +340,23 @@ export default function Home() {
         const local = loadLocalProgress();
         const localEntries = Object.entries(local);
         if (localEntries.length > 0) {
+          const failed: Record<string, LocalProgressEntry> = {};
           for (const [wordId, entry] of localEntries) {
             if (!map[wordId]) {
               const newId = `${wordId}_${authUser.username}`;
               try {
-                await client.models.WordProgress.create({ id: newId, wordId, learned: entry.learned, inMyCategory: entry.inMyCategory === true });
+                const { errors } = await client.models.WordProgress.create({ id: newId, wordId, learned: entry.learned, inMyCategory: entry.inMyCategory === true });
+                if (errors) throw errors;
                 map[wordId] = { id: newId, learned: entry.learned, inMyCategory: entry.inMyCategory === true };
               } catch (e) {
                 console.error("進捗マージエラー:", e);
+                failed[wordId] = entry;
               }
             }
           }
-          window.localStorage.removeItem(LOCAL_PROGRESS_KEY);
+          // 送れなかった分は端末に残し、次に開いたときにもう一度送る
+          if (Object.keys(failed).length > 0) saveLocalProgress(failed);
+          else window.localStorage.removeItem(LOCAL_PROGRESS_KEY);
         }
 
         setProgressMap(map);
@@ -358,7 +365,7 @@ export default function Home() {
       }
     };
     fetchAndMergeProgress();
-  }, [authUser, isAuthLoading, isMockAuth, loadLocalProgress]);
+  }, [authUser, isAuthLoading, isMockAuth, loadLocalProgress, saveLocalProgress]);
 
   // 【進捗の1フィールド更新】覚えた/まだ・マイカテゴリ共通の更新処理。片方のフィールドだけを変更し、もう片方は保持する
   const updateProgressField = useCallback(async (wordId: string, field: "learned" | "inMyCategory", nextValue: boolean) => {
@@ -580,6 +587,11 @@ export default function Home() {
           params.delete("word");
           const rest = params.toString();
           window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+        } else {
+          let lastId: string | null = null;
+          try { lastId = window.localStorage.getItem(LAST_WORD_KEY); } catch { /* 使えない環境では先頭から */ }
+          const idx = fetched.filter((w: { isVisible: boolean }) => w.isVisible).findIndex((w: { id: string }) => w.id === lastId);
+          if (idx > 0) setCurrentIndex(idx);
         }
       } catch (e) {
         console.error("エラー詳細:", e);
@@ -709,6 +721,36 @@ export default function Home() {
     if (current) scrollActiveWordIntoView(current.id);
   }, [currentIndex, visibleWords, scrollActiveWordIntoView]);
 
+  // 【絞り込み中の印の変更】印を変えたカードが一覧から外れるときは、次の単語の答えが先に見えないよう表面に戻す。
+  // 最後のカードだった場合は先頭へ移る
+  const showNextFront = () => {
+    setIsFlipped(false);
+    if (currentIndex >= visibleWords.length - 1) setCurrentIndex(0);
+  };
+  const toggleLearnedOnCard = (wordId: string) => {
+    if (progressFilter !== "all") showNextFront();
+    handleToggleLearned(wordId);
+  };
+  const toggleMyCategoryOnCard = (wordId: string) => {
+    if (selectedCategory === MY_CATEGORY) showNextFront();
+    handleToggleMyCategory(wordId);
+  };
+
+  // 【続きの保存】絞り込みなしでカードを送ったら、その単語を覚えておき、次に開いたときに続きから始める
+  const savedPage = useRef(0);
+  useEffect(() => {
+    if (page === savedPage.current) return;
+    savedPage.current = page;
+    if (selectedCategory !== "すべて" || progressFilter !== "all" || searchQuery || isShuffleOn) return;
+    const current = visibleWords[currentIndex];
+    if (!current) return;
+    try {
+      window.localStorage.setItem(LAST_WORD_KEY, current.id);
+    } catch {
+      // localStorageが使えない環境では、毎回先頭から始まる
+    }
+  }, [page, currentIndex, visibleWords, selectedCategory, progressFilter, searchQuery, isShuffleOn]);
+
   // 【次の単語へ移動】表面と裏面の切り替えと単語の進行を管理
   const handleNext = useCallback(() => {
     // アニメーション中または単語が無い場合は処理中止
@@ -773,6 +815,8 @@ export default function Home() {
         target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable
       );
       if (isTypingTarget) return;
+      // 使い方・単語の追加・確認の画面を開いている間は、後ろのカードを動かさない
+      if (showOnboarding || isAddModalOpen || showDeleteAccountConfirm || wordPendingDelete) return;
 
       // 右矢印キー or スペースキー：次へ進む
       if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); handleNext(); }
@@ -781,7 +825,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleNext, handlePrev]);
+  }, [handleNext, handlePrev, showOnboarding, isAddModalOpen, showDeleteAccountConfirm, wordPendingDelete]);
 
   // 【スワイプ判定】ドラッグ終了時に距離と速度から次/前の単語へ移動するか判定
   const handleDragEnd = useCallback((event: any, info: any) => {
@@ -796,6 +840,15 @@ export default function Home() {
     else if (info.offset.x < -swipeThreshold || info.velocity.x < -velocityThreshold) {
       handleNext();
     }
+  }, [handleNext, handlePrev]);
+
+  // 【説明の枠のタップ】枠はスクロールのため左右判定レイヤーより手前にあるので、ここでも同じ左右の操作を受ける。
+  // ドラッグ(スワイプ)や文字の選択の終わりに出るclickは無視する
+  const descriptionPointerX = useRef(0);
+  const handleDescriptionClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (Math.abs(e.clientX - descriptionPointerX.current) > 10 || window.getSelection()?.toString()) return;
+    const box = e.currentTarget.getBoundingClientRect();
+    if (e.clientX < box.left + box.width / 2) handlePrev(); else handleNext();
   }, [handleNext, handlePrev]);
 
   // 【初期化チェック】データ取得中はローディング表示
@@ -814,8 +867,11 @@ export default function Home() {
       <div className="text-center px-6">
         <div className="text-4xl font-bold text-blue-400 mb-4">AWS WordCard</div>
         <div className="text-slate-600 leading-relaxed">
-          <p className="mb-2">表示できる単語がありません。</p>
-          <p className="text-sm text-slate-400">DynamoDBのテーブル名と中身を確認してください。</p>
+          <p className="mb-2">単語を読み込めませんでした。</p>
+          <p className="text-sm text-slate-500 mb-5">通信できる場所で、もう一度お試しください。</p>
+          <button onClick={() => window.location.reload()} className="px-5 py-2.5 rounded-full bg-blue-500 text-white text-sm font-black active:scale-95 transition-transform">
+            もう一度読み込む
+          </button>
         </div>
       </div>
     </div>
@@ -978,14 +1034,20 @@ export default function Home() {
                 </button>
               ))}
             </div>
-            {/* 【ランダム表示】オンの間は出題順をシャッフルする。オンの状態で再タップすると出題順を引き直す */}
-            <button
-              onClick={() => { if (isShuffleOn) setShuffleSeed((s) => s + 1); setIsShuffleOn((v) => !v); }}
-              aria-label="ランダム表示"
-              className={`mt-1.5 w-full flex items-center justify-center px-3 py-1.5 rounded-full text-xs font-bold transition-all ${isShuffleOn ? "bg-blue-400 text-white" : "bg-slate-100 text-slate-500"}`}
-            >
-              {isShuffleOn ? "ランダム表示 中（タップで引き直す）" : "ランダム表示にする"}
-            </button>
+            {/* 【ランダム表示】オンの間は出題順をシャッフルする。引き直しと、元の順に戻す操作は別のボタンにする */}
+            <div className="mt-1.5 flex gap-1.5">
+              <button
+                onClick={() => { if (isShuffleOn) setShuffleSeed((s) => s + 1); else setIsShuffleOn(true); }}
+                className={`flex-1 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${isShuffleOn ? "bg-blue-400 text-white" : "bg-slate-100 text-slate-500"}`}
+              >
+                {isShuffleOn ? "もう一度まぜる" : "ランダム表示にする"}
+              </button>
+              {isShuffleOn && (
+                <button onClick={() => setIsShuffleOn(false)} className="flex-1 px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-500">
+                  元の順に戻す
+                </button>
+              )}
+            </div>
           </div>
           {/* 単語一覧のスクロール領域：スクロール可能な範囲全体を薄い青色にし、続きがある方向に矢印アイコンを表示してスクロールできることを示す */}
           <div className="relative flex-1 min-h-0 bg-blue-50">
@@ -997,7 +1059,7 @@ export default function Home() {
             {visibleWords.map((w, idx) => (
               <div key={w.id} data-word-id={w.id} className={`flex items-center rounded-xl mb-1 transition-all ${(word?.id === w.id) ? "bg-blue-200 border border-blue-300 shadow-sm" : "bg-transparent border border-transparent border-b-blue-200/60"}`}>
                 {/* 単語ボタン：クリックで該当単語へジャンプ */}
-                <button onClick={() => { setCurrentIndex(idx); setIsFlipped(false); }} className="flex-1 text-left px-4 py-3 text-sm truncate font-bold text-slate-700 flex items-center gap-2 min-w-0">
+                <button onClick={() => { setCurrentIndex(idx); setIsFlipped(false); if (window.innerWidth < 768) setIsSidebarOpen(false); }} className="flex-1 text-left px-4 py-3 text-sm truncate font-bold text-slate-700 flex items-center gap-2 min-w-0">
                   <span className="opacity-30 font-mono text-xs">{idx + 1}</span>
                   <span className="flex-1 truncate">{w.word}</span>
                   {progressMap[w.id]?.learned && (
@@ -1147,7 +1209,7 @@ export default function Home() {
                     {authUser && (
                       <button
                         onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => { e.stopPropagation(); handleToggleMyCategory(word.id); }}
+                        onClick={(e) => { e.stopPropagation(); toggleMyCategoryOnCard(word.id); }}
                         title="マイカテゴリに登録"
                         aria-label="マイカテゴリに登録"
                         className={`w-9 h-9 flex items-center justify-center rounded-full shadow transition-all active:scale-95 ${progressMap[word.id]?.inMyCategory ? "bg-amber-400 text-white" : "bg-white text-slate-400 border border-slate-200"}`}
@@ -1159,7 +1221,7 @@ export default function Home() {
                     )}
                     <button
                       onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => { e.stopPropagation(); handleToggleLearned(word.id); }}
+                      onClick={(e) => { e.stopPropagation(); toggleLearnedOnCard(word.id); }}
                       className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-black shadow transition-all active:scale-95 ${progressMap[word.id]?.learned ? "bg-emerald-400 text-white" : "bg-white text-slate-400 border border-slate-200"}`}
                     >
                       {progressMap[word.id]?.learned ? (
@@ -1218,7 +1280,7 @@ export default function Home() {
                     {authUser && (
                       <button
                         onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => { e.stopPropagation(); handleToggleMyCategory(word.id); }}
+                        onClick={(e) => { e.stopPropagation(); toggleMyCategoryOnCard(word.id); }}
                         title="マイカテゴリに登録"
                         aria-label="マイカテゴリに登録"
                         className={`w-9 h-9 flex items-center justify-center rounded-full shadow transition-all active:scale-95 ${progressMap[word.id]?.inMyCategory ? "bg-amber-400 text-white" : "bg-white text-slate-400 border border-slate-200"}`}
@@ -1230,7 +1292,7 @@ export default function Home() {
                     )}
                     <button
                       onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => { e.stopPropagation(); handleToggleLearned(word.id); }}
+                      onClick={(e) => { e.stopPropagation(); toggleLearnedOnCard(word.id); }}
                       className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-black shadow transition-all active:scale-95 ${progressMap[word.id]?.learned ? "bg-emerald-400 text-white" : "bg-white text-slate-400 border border-slate-200"}`}
                     >
                       {progressMap[word.id]?.learned ? (
@@ -1286,6 +1348,8 @@ export default function Home() {
                     <div 
                       className="scrollable-bg relative flex-1 min-h-0 overflow-y-auto pr-2 custom-scrollbar border-t border-slate-50 pt-8 mb-4 space-y-6 pointer-events-auto"
                       style={{ zIndex: 1000, touchAction: "pan-y" }}
+                      onPointerDown={(e) => { descriptionPointerX.current = e.clientX; }}
+                      onClick={handleDescriptionClick}
                     >
                       {/* 詳細説明 */}
                       {word.description && (
